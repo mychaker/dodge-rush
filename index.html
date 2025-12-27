@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dodge Rush — mini game</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { height: 100%; margin: 0; background: #0b1020; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial; }
+    .wrap { height: 100%; display: grid; place-items: center; padding: 14px; }
+    .card {
+      width: min(860px, 100%);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 16px;
+      background: radial-gradient(1200px 500px at 30% 10%, rgba(124,92,255,.22), transparent),
+                  radial-gradient(900px 400px at 70% 40%, rgba(0,240,255,.14), transparent),
+                  rgba(10,14,30,.85);
+      box-shadow: 0 20px 80px rgba(0,0,0,.45);
+      overflow: hidden;
+    }
+    .topbar {
+      display:flex; gap:12px; align-items:center; justify-content:space-between;
+      padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,.10);
+    }
+    .brand { display:flex; gap:10px; align-items:center; }
+    .dot { width: 10px; height:10px; border-radius:999px; background:#7c5cff; box-shadow: 0 0 20px rgba(124,92,255,.7); }
+    .brand b { letter-spacing:.2px; }
+    .stats { display:flex; gap:14px; font-variant-numeric: tabular-nums; }
+    .pill {
+      padding: 6px 10px; border: 1px solid rgba(255,255,255,.12);
+      border-radius: 999px; background: rgba(255,255,255,.04);
+      font-size: 13px;
+    }
+    canvas { display:block; width:100%; height:auto; background: transparent; }
+    .bottombar{
+      display:grid; gap:10px; grid-template-columns: 1fr;
+      padding: 12px 14px; border-top: 1px solid rgba(255,255,255,.10);
+    }
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+    button {
+      cursor:pointer; border: 1px solid rgba(255,255,255,.16);
+      background: rgba(255,255,255,.06); color: #fff;
+      padding: 10px 12px; border-radius: 12px;
+      font-weight: 600; letter-spacing:.2px;
+    }
+    button:hover { background: rgba(255,255,255,.10); }
+    .hint { opacity:.82; font-size: 13px; line-height: 1.35; }
+    .adbox {
+      border: 1px dashed rgba(255,255,255,.22);
+      border-radius: 14px;
+      padding: 12px;
+      background: rgba(0,0,0,.18);
+      min-height: 74px;
+      display:flex; align-items:center; justify-content:center;
+      text-align:center;
+      font-size: 13px; opacity:.8;
+    }
+    .kbd { padding: 2px 7px; border-radius: 8px; border:1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="topbar">
+        <div class="brand"><span class="dot"></span><b>Dodge Rush</b></div>
+        <div class="stats">
+          <div class="pill">Score: <span id="score">0</span></div>
+          <div class="pill">Best: <span id="best">0</span></div>
+          <div class="pill">Speed: <span id="speed">1.0</span>x</div>
+        </div>
+      </div>
+
+      <canvas id="game" width="860" height="420" aria-label="Jeu"></canvas>
+
+      <div class="bottombar">
+        <div class="row">
+          <div class="hint">
+            Contrôles: <span class="kbd">←</span> <span class="kbd">→</span> ou <span class="kbd">A</span>/<span class="kbd">D</span> •
+            Mobile: glisse ton doigt • Pause: <span class="kbd">P</span> • Restart: <span class="kbd">R</span>
+          </div>
+          <div class="row">
+            <button id="btnStart">Démarrer</button>
+            <button id="btnRestart">Recommencer</button>
+            <button id="btnShare">Partager</button>
+          </div>
+        </div>
+
+        <!-- Zone pub: tu remplaces ce bloc par ton script AdSense/Ezoic plus tard -->
+        <div class="adbox" id="adbox">
+          Emplacement pub (propre) : AdSense / Ezoic / lien affilié / “Remove Ads”
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const scoreEl = document.getElementById('score');
+  const bestEl  = document.getElementById('best');
+  const speedEl = document.getElementById('speed');
+
+  const btnStart   = document.getElementById('btnStart');
+  const btnRestart = document.getElementById('btnRestart');
+  const btnShare   = document.getElementById('btnShare');
+
+  // State
+  let running = false;
+  let paused = false;
+  let gameOver = false;
+
+  let tPrev = performance.now();
+  let score = 0;
+  let best = Number(localStorage.getItem('dodge_best') || '0');
+  bestEl.textContent = best;
+
+  // Player
+  const player = {
+    x: canvas.width * 0.5,
+    y: canvas.height - 60,
+    r: 14,
+    vx: 0,
+    speed: 420, // px/s
+  };
+
+  // Obstacles
+  let obstacles = [];
+  let spawnTimer = 0;
+  let spawnEvery = 0.85; // seconds
+  let baseFall = 220; // px/s
+  let difficulty = 1;
+
+  // Input
+  const keys = new Set();
+  window.addEventListener('keydown', (e) => {
+    const k = e.key.toLowerCase();
+    keys.add(k);
+
+    if (k === 'p') paused = !paused;
+    if (k === 'r') reset(true);
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+
+  // Mobile/touch drag
+  let touchActive = false;
+  let lastTouchX = 0;
+  canvas.addEventListener('pointerdown', (e) => { touchActive = true; lastTouchX = e.clientX; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointerup',   () => { touchActive = false; });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!touchActive) return;
+    const dx = e.clientX - lastTouchX;
+    lastTouchX = e.clientX;
+    player.x += dx * (canvas.width / Math.max(360, window.innerWidth)); // scale movement
+    clampPlayer();
+  });
+
+  function clampPlayer() {
+    player.x = Math.max(player.r + 12, Math.min(canvas.width - player.r - 12, player.x));
+  }
+
+  function reset(autoStart=false) {
+    score = 0;
+    difficulty = 1;
+    obstacles = [];
+    spawnTimer = 0;
+    spawnEvery = 0.85;
+    baseFall = 220;
+    player.x = canvas.width * 0.5;
+    player.vx = 0;
+
+    gameOver = false;
+    paused = false;
+    running = autoStart;
+
+    scoreEl.textContent = '0';
+    speedEl.textContent = '1.0';
+  }
+
+  function start() {
+    if (gameOver) reset(true);
+    running = true;
+  }
+
+  function spawnObstacle() {
+    // 3 lanes-ish, but with variation
+    const w = rand(18, 44);
+    const h = rand(18, 60);
+    const x = rand(24, canvas.width - 24 - w);
+    const y = -h - 10;
+    obstacles.push({ x, y, w, h });
+  }
+
+  function update(dt) {
+    if (!running || paused || gameOver) return;
+
+    // Difficulty increases over time
+    score += dt * 10;
+    difficulty = 1 + (score / 450); // gentle curve
+    const fall = baseFall * difficulty;
+    speedEl.textContent = (Math.min(9.9, difficulty)).toFixed(1);
+
+    // Spawn
+    spawnTimer += dt;
+    const targetEvery = Math.max(0.28, 0.85 - (difficulty - 1) * 0.06);
+    spawnEvery = targetEvery;
+    if (spawnTimer >= spawnEvery) {
+      spawnTimer = 0;
+      spawnObstacle();
+      // sometimes double-spawn later
+      if (difficulty > 2.6 && Math.random() < 0.25) spawnObstacle();
+    }
+
+    // Player movement
+    const left  = keys.has('arrowleft') || keys.has('a');
+    const right = keys.has('arrowright') || keys.has('d');
+    player.vx = (left ? -1 : 0) + (right ? 1 : 0);
+    player.x += player.vx * player.speed * dt;
+    clampPlayer();
+
+    // Move obstacles
+    for (const o of obstacles) o.y += fall * dt;
+    obstacles = obstacles.filter(o => o.y < canvas.height + 80);
+
+    // Collision
+    for (const o of obstacles) {
+      if (circleRectCollide(player.x, player.y, player.r, o.x, o.y, o.w, o.h)) {
+        endGame();
+        break;
+      }
+    }
+
+    // UI
+    const s = Math.floor(score);
+    scoreEl.textContent = String(s);
+  }
+
+  function endGame() {
+    gameOver = true;
+    running = false;
+
+    const finalScore = Math.floor(score);
+    if (finalScore > best) {
+      best = finalScore;
+      localStorage.setItem('dodge_best', String(best));
+      bestEl.textContent = String(best);
+    }
+  }
+
+  function draw() {
+    // background
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // subtle grid
+    ctx.globalAlpha = 0.18;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1;
+    for (let x = 30; x < canvas.width; x += 30) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+    }
+    for (let y = 30; y < canvas.height; y += 30) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // "safe lane" glow
+    const g = ctx.createRadialGradient(player.x, player.y, 0, player.x, player.y, 160);
+    g.addColorStop(0, 'rgba(124,92,255,.35)');
+    g.addColorStop(1, 'rgba(124,92,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // obstacles
+    for (const o of obstacles) {
+      ctx.fillStyle = 'rgba(0,240,255,.85)';
+      roundRect(ctx, o.x, o.y, o.w, o.h, 10);
+      ctx.fill();
+
+      // inner highlight
+      ctx.fillStyle = 'rgba(255,255,255,.28)';
+      roundRect(ctx, o.x + 4, o.y + 4, Math.max(0, o.w - 8), Math.max(0, o.h - 18), 8);
+      ctx.fill();
+    }
+
+    // player
+    ctx.beginPath();
+    ctx.fillStyle = 'rgba(255,255,255,.95)';
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // player glow
+    const pg = ctx.createRadialGradient(player.x, player.y, 0, player.x, player.y, 70);
+    pg.addColorStop(0, 'rgba(255,255,255,.28)');
+    pg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, 70, 0, Math.PI * 2);
+    ctx.fill();
+
+    // overlays
+    if (!running && !gameOver) drawCenterText('Clique “Démarrer”', 'Ou touche l’écran pour bouger');
+    if (paused) drawCenterText('Pause', 'Appuie sur P pour reprendre');
+    if (gameOver) drawCenterText('Game Over', 'Appuie sur R ou “Recommencer”');
+  }
+
+  function drawCenterText(title, subtitle) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,.35)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = '700 44px system-ui';
+    ctx.fillText(title, canvas.width/2, canvas.height/2 - 12);
+
+    ctx.globalAlpha = 0.85;
+    ctx.font = '500 16px system-ui';
+    ctx.fillText(subtitle, canvas.width/2, canvas.height/2 + 28);
+    ctx.restore();
+  }
+
+  function loop(tNow) {
+    const dt = Math.min(0.033, (tNow - tPrev) / 1000);
+    tPrev = tNow;
+
+    update(dt);
+    draw();
+
+    requestAnimationFrame(loop);
+  }
+
+  // Utils
+  function rand(a,b){ return a + Math.random()*(b-a); }
+
+  function circleRectCollide(cx, cy, cr, rx, ry, rw, rh) {
+    const nx = Math.max(rx, Math.min(cx, rx + rw));
+    const ny = Math.max(ry, Math.min(cy, ry + rh));
+    const dx = cx - nx, dy = cy - ny;
+    return (dx*dx + dy*dy) <= cr*cr;
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x+rr, y);
+    ctx.arcTo(x+w, y, x+w, y+h, rr);
+    ctx.arcTo(x+w, y+h, x, y+h, rr);
+    ctx.arcTo(x, y+h, x, y, rr);
+    ctx.arcTo(x, y, x+w, y, rr);
+    ctx.closePath();
+  }
+
+  // Buttons
+  btnStart.addEventListener('click', start);
+  btnRestart.addEventListener('click', () => reset(true));
+  btnShare.addEventListener('click', async () => {
+    const url = location.href;
+    const text = `Mon record sur Dodge Rush: ${best} — essaie de me battre: ${url}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Dodge Rush', text, url });
+      else {
+        await navigator.clipboard.writeText(text);
+        alert('Lien copié dans le presse-papiers.');
+      }
+    } catch (_) {}
+  });
+
+  // Start loop
+  reset(false);
+  requestAnimationFrame(loop);
+
+  // Auto-start on first click/tap in canvas (better conversion)
+  canvas.addEventListener('pointerdown', () => { if (!running && !gameOver) start(); }, { once: false });
+})();
+</script>
+</body>
+</html>
